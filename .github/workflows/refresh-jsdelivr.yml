@@ -1,0 +1,43 @@
+name: Refresh scripts
+
+"on":
+  push:
+    branches: [main]
+    paths:
+      - '**/*.js'
+      - '**/*.mjs'
+      - '**/*.cjs'
+      - '**/*.ts'
+      - '**/*.json'
+      - '!scripts-update.json'
+      - '.github/workflows/refresh-jsdelivr.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-scripts-main
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Publish update manifest
+        run: |
+          node .github/scripts/refresh-scripts.mjs publish
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- scripts-update.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'Update script manifest'
+            git push origin HEAD:main
+          fi
+      - name: Refresh CDN cache
+        run: node .github/scripts/refresh-scripts.mjs purge

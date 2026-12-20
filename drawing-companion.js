@@ -186,6 +186,7 @@
   // Stop the superseded version too, so upgrading cannot leave its floating button
   // or duplicate generation listeners running in the current page.
   TOP.__bbiBodyBridgeOwner?.cleanup?.();
+  if (TOP[OWNER]?.canUpdate && !TOP[OWNER].canUpdate()) throw new Error('ST_SCRIPTS_UPDATE_BUSY');
   TOP[OWNER]?.cleanup?.();
   const runtime = { stopped: false, pending: null, disposers: [], panel: null, timer: null,
     saves: new Set(), saveConfigQueue: Promise.resolve(), presetQueue: Promise.resolve(), overlay: null,
@@ -193,7 +194,14 @@
     configTimer: null, configDirty: false, configStarted: 0, configNext: null, configWriting: false,
     configFingerprint: '', refreshJobs: new Map(), currentFloor: null, cacheRevision: 0,
     menu: null, menuObserver: null, panelCleanup: null };
-  const owner = { version: VERSION, open: () => openPanel(), cleanup: () => cleanup() };
+  const owner = { version: VERSION, open: () => openPanel(), cleanup: () => cleanup(),
+    canUpdate: () => !runtime.stopped && !runtime.pending && !runtime.panel && !runtime.configDirty &&
+      !runtime.configNext && !runtime.configWriting && !runtime.positionJobs.size &&
+      ![...runtime.saves].some(item => item.status === 'pending') && !TOP.__stScriptsUpdateGate?.busy(),
+    prepareUpdate: async () => {
+      await flushConfigSave(); await runtime.presetQueue;
+      return owner.canUpdate();
+    } };
   TOP[OWNER] = owner;
   const ctx = () => TOP.SillyTavern?.getContext?.() || W.SillyTavern?.getContext?.();
   const api = () => TOP.STBaiBaiImage || W.STBaiBaiImage;

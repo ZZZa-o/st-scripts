@@ -24,6 +24,11 @@
 
   const topWin = window.parent || window;
   const topDoc = topWin.document;
+  const UPDATE_OWNER = '__presetToggleSyncOwner';
+  if (topWin[UPDATE_OWNER]?.canUpdate && !topWin[UPDATE_OWNER].canUpdate()) throw new Error('ST_SCRIPTS_UPDATE_BUSY');
+  topWin[UPDATE_OWNER]?.cleanup?.();
+  const updateDisposers = [];
+  let updateStopped = false;
 
   const getTH = () => window.TavernHelper || topWin.TavernHelper;
   const getPM = () => {
@@ -1230,6 +1235,7 @@
   };
 
   const init = () => {
+    if (updateStopped) return;
     cleanup();
     injectStyle();
 
@@ -1247,20 +1253,38 @@
     try {
       if (typeof window.getButtonEvent === 'function' && typeof window.eventOn === 'function') {
         const ev = window.getButtonEvent(BUTTON_NAME);
-        if (ev) window.eventOn(ev, () => openModal());
+        if (ev) {
+          const callback = () => openModal();
+          const listener = window.eventOn(ev, callback);
+          updateDisposers.push(() => { listener?.stop?.(); window.eventRemoveListener?.(ev, callback); });
+        }
       }
     } catch {}
   };
 
+  const updateOwner = { version: VERSION,
+    canUpdate: () => !updateStopped && !state.busy && !dialogEl && !topWin.__stScriptsUpdateGate?.busy(),
+    prepareUpdate: async () => updateOwner.canUpdate(),
+    cleanup: () => {
+      if (updateStopped) return;
+      updateStopped = true;
+      cleanup();
+      for (const dispose of updateDisposers) { try { dispose(); } catch {} }
+      if (topWin[UPDATE_OWNER] === updateOwner) delete topWin[UPDATE_OWNER];
+    } };
+  topWin[UPDATE_OWNER] = updateOwner;
   if (typeof window.$ === 'function') {
     window.$(() => init());
-    window.$(window).on('pagehide', () => cleanup());
+    window.$(window).on('pagehide.ptsAutoUpdate', updateOwner.cleanup);
+    updateDisposers.push(() => window.$(window).off('pagehide.ptsAutoUpdate', updateOwner.cleanup));
   } else {
     if (topDoc.readyState === 'loading') {
       topDoc.addEventListener('DOMContentLoaded', init, { once: true });
+      updateDisposers.push(() => topDoc.removeEventListener('DOMContentLoaded', init));
     } else {
       init();
     }
-    window.addEventListener('pagehide', cleanup);
+    window.addEventListener('pagehide', updateOwner.cleanup);
+    updateDisposers.push(() => window.removeEventListener('pagehide', updateOwner.cleanup));
   }
 })();
