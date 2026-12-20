@@ -1,0 +1,18 @@
+{
+  "type": "script",
+  "enabled": true,
+  "name": "预设开关同步",
+  "id": "d119fec2-5d81-4c74-928b-541836b580e0",
+  "content": "(async () => {\n  let updater, failure;\n  for (const host of ['https://cdn.jsdelivr.net', 'https://fastly.jsdelivr.net']) {\n    let timer;\n    try {\n      updater = await Promise.race([import(host + '/gh/ZZZa-o/st-scripts@6d9bbfa802a5403ee1d701eeff1fbad91ad996d4/script-updater.js'), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('CDN 加载超时')), 8000); })]);\n      break;\n    } catch (error) { failure = error; }\n    finally { clearTimeout(timer); }\n  }\n  if (!updater) throw failure;\n  return updater.start({\"file\":\"preset-toggle-sync.js\",\"ownerKey\":\"__presetToggleSyncOwner\",\"name\":\"预设开关同步\",\"baseline\":{\"ref\":\"6d9bbfa802a5403ee1d701eeff1fbad91ad996d4\",\"sha256\":\"8fdb601f343c5a1781a9c273dfc9caeee4a248d8bbec1fcc96a4a0ee4efb9a0c\",\"bytes\":49658,\"publishedAt\":1797776551000,\"version\":\"0.24\"}});\n})();",
+  "info": "作者：momo\n同步预设条目开关；通过 CDN 自动检查更新，编辑或同步期间延后切换。",
+  "button": {
+    "enabled": true,
+    "buttons": [
+      {
+        "name": "预设同步",
+        "visible": false
+      }
+    ]
+  },
+  "data": {}
+}
