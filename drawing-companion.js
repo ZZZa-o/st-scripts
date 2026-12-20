@@ -4,7 +4,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '2.1.6';
+  const VERSION = '2.1.7';
   const RECENT_FLOORS = 16;
   const NAME = '绘伴';
   const CHANNEL_ID = 'bbi-drawing-companion-v2';
