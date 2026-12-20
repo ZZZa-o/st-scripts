@@ -1,24 +1,36 @@
 {
   "schema": 1,
-  "sequence": 1,
-  "publishedAt": 1797776568673,
+  "sequence": 2,
+  "publishedAt": 1797776947063,
   "scripts": {
     "drawing-companion.js": {
-      "ref": "6d9bbfa802a5403ee1d701eeff1fbad91ad996d4",
+      "ref": "2227cd94bfd50c023591b173026dc6222068b47a",
       "sha256": "2856570befb516c32f0c7dad54c46cb5ccd3fea15482b0b5aedd111ea0246150",
       "bytes": 71103,
       "version": "2.1.7"
     },
     "preset-toggle-sync.js": {
-      "ref": "6d9bbfa802a5403ee1d701eeff1fbad91ad996d4",
+      "ref": "2227cd94bfd50c023591b173026dc6222068b47a",
       "sha256": "8fdb601f343c5a1781a9c273dfc9caeee4a248d8bbec1fcc96a4a0ee4efb9a0c",
       "bytes": 49658,
       "version": "0.24"
     },
     "script-updater.js": {
-      "ref": "6d9bbfa802a5403ee1d701eeff1fbad91ad996d4",
+      "ref": "2227cd94bfd50c023591b173026dc6222068b47a",
       "sha256": "9cc136a1e63dd09b16f5cd9d64a720bb42a94d471044b439e178fa0464cba4fd",
       "bytes": 11250,
+      "version": null
+    },
+    "酒馆助手脚本-绘伴-自动更新.json": {
+      "ref": "2227cd94bfd50c023591b173026dc6222068b47a",
+      "sha256": "53990acab8b2101bc4fdb0b974324ef305965f898341d2a8d5c77c3b5a5e6f14",
+      "bytes": 1192,
+      "version": null
+    },
+    "酒馆助手脚本-预设开关同步-自动更新.json": {
+      "ref": "2227cd94bfd50c023591b173026dc6222068b47a",
+      "sha256": "f84a0777d6468e62d232454baedaff3307206157426359f58b7c147d255fa91a",
+      "bytes": 1295,
       "version": null
     }
   }
