@@ -1,13 +1,13 @@
 {
-  "type": "script",
-  "enabled": true,
-  "name": "绘伴",
-  "id": "91c29bd9-c186-4ea4-96d9-ccf46f3da721",
-  "content": "(async () => {\n  let updater, failure;\n  for (const host of ['https://cdn.jsdelivr.net', 'https://fastly.jsdelivr.net']) {\n    let timer;\n    try {\n      updater = await Promise.race([import(host + '/gh/ZZZa-o/st-scripts@6d9bbfa802a5403ee1d701eeff1fbad91ad996d4/script-updater.js'), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('CDN 加载超时')), 8000); })]);\n      break;\n    } catch (error) { failure = error; }\n    finally { clearTimeout(timer); }\n  }\n  if (!updater) throw failure;\n  return updater.start({\"file\":\"drawing-companion.js\",\"ownerKey\":\"__bbiDrawingCompanion\",\"name\":\"绘伴\",\"baseline\":{\"ref\":\"6d9bbfa802a5403ee1d701eeff1fbad91ad996d4\",\"sha256\":\"2856570befb516c32f0c7dad54c46cb5ccd3fea15482b0b5aedd111ea0246150\",\"bytes\":71103,\"publishedAt\":1797776551000,\"version\":\"2.1.7\"}});\n})();",
-  "info": "作者：momo\n随正文配图并同步角色外貌；通过 CDN 自动检查更新，忙碌时延后切换。",
-  "button": {
-    "enabled": false,
-    "buttons": []
-  },
-  "data": {}
+    "type": "script",
+    "enabled": true,
+    "name": "绘伴",
+    "id": "91c29bd9-c186-4ea4-96d9-ccf46f3da721",
+    "content": "(async () => {\n  let updater, failure;\n  for (const host of ['https://cdn.jsdelivr.net', 'https://fastly.jsdelivr.net']) {\n    let timer;\n    try {\n      updater = await Promise.race([import(host + '/gh/ZZZa-o/st-scripts@9af3c0b3f20c0b81af25fba2bf573b4d5f6f134d/script-updater.js'), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('CDN 加载超时')), 8000); })]);\n      break;\n    } catch (error) { failure = error; }\n    finally { clearTimeout(timer); }\n  }\n  if (!updater) throw failure;\n  return updater.start({\"file\":\"drawing-companion.js\",\"ownerKey\":\"__bbiDrawingCompanion\",\"name\":\"绘伴\",\"baseline\":{\"ref\":\"9af3c0b3f20c0b81af25fba2bf573b4d5f6f134d\",\"sha256\":\"2e7abff4c2ddac233e6bcbfd58afeaa0e95a2cbfea433e69d8b6685c41952812\",\"bytes\":71513,\"publishedAt\":1797836053252,\"version\":\"2.1.8\"}});\n})();",
+    "info": "作者：momo\n随正文配图并同步角色外貌；通过 CDN 自动检查更新，忙碌时延后切换。",
+    "button": {
+        "enabled": false,
+        "buttons": []
+    },
+    "data": {}
 }
