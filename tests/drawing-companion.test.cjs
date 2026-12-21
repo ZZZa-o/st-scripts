@@ -27,7 +27,7 @@ const bodyFor = segments => ({ model: core.MODEL, messages: [{ role: 'user', con
   `--- 目标正文｜assistant（林星） ---\n${segments.map(item => `${item.text} ⟦${item.position}⟧`).join('\n\n')}`,
 }] });
 
-function runtimeFor(source = script, saveChat = async () => {}, nativeApi = {}) {
+function runtimeFor(source = script, saveChat = async () => {}, nativeApi = {}, setup = () => {}) {
   let id = 'chat-a';
   const listeners = new Map();
   const forwarded = [];
@@ -58,6 +58,7 @@ function runtimeFor(source = script, saveChat = async () => {}, nativeApi = {}) 
     fetch: async (...args) => { forwarded.push(args); return new Response('original'); },
   };
   win.parent = win;
+  setup(win);
   vm.runInNewContext(source, { window: win, __BBI_COMPANION_TEST__: 'runtime',
     console: { info() {}, warn: (...args) => warnings.push(args) } });
   const owner = win.__bbiDrawingCompanion;
@@ -78,8 +79,8 @@ function runtimeFor(source = script, saveChat = async () => {}, nativeApi = {}) 
 }
 
 test('version is consistent in header, runtime and panel title', () => {
-  assert.equal(core.VERSION, '2.1.8');
-  assert.match(script, /^\/\* 绘伴 2\.1\.8/);
+  assert.equal(core.VERSION, '2.1.9');
+  assert.match(script, /^\/\* 绘伴 2\.1\.9/);
   assert.ok(script.includes('id="companion-title">绘伴 ${VERSION} · 提示词'));
   assert.doesNotMatch(script, /RECENT_FLOORS|最近 16 楼|function sameFloor/);
 });
@@ -224,7 +225,7 @@ test('compatible capabilities work independently of release and API version numb
     { pluginVersion: 'community-fork', apiVersion: 99 }, { pluginVersion: undefined, apiVersion: undefined },
   ]) {
     const app = runtimeFor(script, async () => {}, nativeApi);
-    assert.equal(app.win.__bbiDrawingCompanion.version, '2.1.8');
+    assert.equal(app.win.__bbiDrawingCompanion.version, '2.1.9');
     const message = app.stage(); message.mes = latest;
     const response = await app.request(bodyFor(currentSegments));
     assert.equal(response.status, 200, JSON.stringify(nativeApi));
@@ -339,7 +340,233 @@ test('an edit during an in-flight save cancels the request while completed earli
   finish();
   const response = await pending;
   assert.equal(response.status, 422);
-  assert.match((await response.json()).error.message, /聊天或楼层已变化/);
+  assert.match((await response.json()).error.message, /聊天、正文或保存状态已变化/);
+});
+
+test('80 concurrent local requests share persistence without network or position drift', async () => {
+  let finish, saveCount = 0;
+  const app = runtimeFor(script, () => { saveCount++; return new Promise(resolve => { finish = resolve; }); });
+  app.stage();
+  const body = bodyFor(segmentsFor([header, first, second]));
+  const requests = Array.from({ length: 80 }, (_, i) => app.request({ ...body, stream: Boolean(i % 2) }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(saveCount, 1);
+  finish();
+  for (const response of await Promise.all(requests)) {
+    assert.equal(response.status, 200);
+    if (response.headers.get('content-type') === 'text/event-stream') {
+      const text = await response.text();
+      assert.match(text, /data: \[DONE\]/);
+      assert.deepEqual(JSON.parse(JSON.parse(text.split('\n')[0].slice(6)).choices[0].delta.content).images.map(x => x.position), ['P2', 'P3']);
+    } else assert.deepEqual(JSON.parse((await response.json()).choices[0].message.content).images.map(x => x.position), ['P2', 'P3']);
+  }
+  assert.equal(app.forwarded.length, 0);
+});
+
+test('aborting one concurrent request does not cancel its siblings', async () => {
+  let finish;
+  const app = runtimeFor(script, () => new Promise(resolve => { finish = resolve; }));
+  app.stage();
+  const body = bodyFor(segmentsFor([header, first, second]));
+  const controller = new AbortController();
+  const cancelled = app.win.fetch('/api/backends/chat-completions/generate', { body: JSON.stringify(body), signal: controller.signal });
+  const survivor = app.request(body);
+  const rejected = assert.rejects(cancelled, { name: 'AbortError' });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort(); finish();
+  await rejected;
+  assert.equal((await survivor).status, 200);
+  assert.equal(app.forwarded.length, 0);
+});
+
+test('AbortSignal rejects promptly even when chat persistence never settles', async () => {
+  const app = runtimeFor(script, () => new Promise(() => {})); app.stage();
+  const controller = new AbortController();
+  const request = app.win.fetch('/api/backends/chat-completions/generate', {
+    body: JSON.stringify(bodyFor(segmentsFor([header, first, second]))), signal: controller.signal,
+  });
+  const rejected = assert.rejects(request, { name: 'AbortError' });
+  await new Promise(resolve => setImmediate(resolve)); controller.abort();
+  let timer;
+  try {
+    await Promise.race([rejected, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('abort was blocked by save')), 1000); })]);
+  } finally { clearTimeout(timer); }
+  assert.equal(app.forwarded.length, 0);
+});
+
+test('Request objects, init body overrides and pre-aborted signals preserve fetch semantics', async () => {
+  const app = runtimeFor(); app.stage();
+  const body = JSON.stringify(bodyFor(segmentsFor([header, first, second])));
+  const request = new Request('http://127.0.0.1:8000/api/backends/chat-completions/generate', { method: 'POST', body });
+  assert.equal((await app.win.fetch(request)).status, 200);
+  assert.equal(request.bodyUsed, false);
+  assert.equal((await app.win.fetch(request, { body })).status, 200);
+  await assert.rejects(app.win.fetch(request, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+  assert.equal(app.forwarded.length, 0);
+});
+
+test('other-floor updates during persistence do not invalidate the current receipt', async () => {
+  let finish;
+  const app = runtimeFor(script, () => new Promise(resolve => { finish = resolve; }));
+  app.context.chat.push({ mes: '历史楼', is_user: false, extra: {}, swipe_id: 0 });
+  app.stage();
+  const response = app.request(bodyFor(segmentsFor([header, first, second])));
+  await new Promise(resolve => setImmediate(resolve));
+  for (const event of ['MESSAGE_UPDATED', 'MESSAGE_EDITED', 'MESSAGE_SWIPED']) app.emit(event, 0);
+  finish();
+  assert.equal((await response).status, 200);
+});
+
+test('target text changing during save cancels even without a render event', async () => {
+  let finish;
+  const app = runtimeFor(script, () => new Promise(resolve => { finish = resolve; }));
+  const message = app.stage();
+  const response = app.request(bodyFor(segmentsFor([header, first, second])));
+  await new Promise(resolve => setImmediate(resolve));
+  message.mes += '\n新插入的正文。'; finish();
+  const result = await response;
+  assert.equal(result.status, 422);
+  assert.match((await result.json()).error.message, /正文或保存状态已变化/);
+});
+
+test('chat, generation, swipe and receipt replacement while saving never return stale success', async () => {
+  for (const mutate of [
+    app => app.setChatId('chat-b'),
+    app => app.runtime.generationSeq++,
+    app => { app.context.chat[0].swipe_id++; },
+    app => { app.context.chat[0].extra[core.META].swipes['0'] = {}; },
+    app => { app.context.chat.splice(0, 1); },
+  ]) {
+    let finish;
+    const app = runtimeFor(script, () => new Promise(resolve => { finish = resolve; }));
+    app.stage();
+    const response = app.request(bodyFor(segmentsFor([header, first, second])));
+    await new Promise(resolve => setImmediate(resolve));
+    mutate(app); finish();
+    assert.equal((await response).status, 422);
+    assert.equal(app.forwarded.length, 0);
+  }
+});
+
+test('failed persistence rolls back all owned active-swipe containers and retains unrelated extras', async () => {
+  const app = runtimeFor(script, async () => { throw new Error('disk full'); });
+  const message = { mes: raw, is_user: false, swipe_id: 1, extra: { untouched: { keep: true } },
+    swipes: ['old swipe', raw], swipe_info: [{ extra: { old: true } }, { extra: { unrelated: true } }] };
+  const before = JSON.stringify(message);
+  app.context.chat.push(message);
+  app.runtime.generationSeq++;
+  app.runtime.pending = { chatId: 'chat-a', type: 'normal' };
+  app.owner._test.stageFloor(0, 'normal');
+  await app.runtime.currentFloor.promise;
+  assert.equal(JSON.stringify(message), before);
+  assert.equal((await app.request(bodyFor(segmentsFor([header, first, second])))).status, 422);
+  assert.match(JSON.stringify(app.warnings), /disk full/);
+  assert.equal(app.forwarded.length, 0);
+});
+
+test('failed save cannot overwrite a newer user edit during rollback', async () => {
+  let fail;
+  const app = runtimeFor(script, () => new Promise((_, reject) => { fail = reject; }));
+  const message = app.stage();
+  await new Promise(resolve => setImmediate(resolve));
+  message.mes = '用户刚刚写的新正文';
+  fail(new Error('save failed')); await app.runtime.currentFloor.promise;
+  assert.equal(message.mes, '用户刚刚写的新正文');
+  assert.equal((await app.request(bodyFor(segmentsFor([header, first, second])))).status, 422);
+});
+
+test('60 later fetch wrappers do not translate local bodies and still process ordinary traffic', async () => {
+  const app = runtimeFor(); app.stage();
+  let calls = 0;
+  for (let i = 0; i < 60; i++) {
+    const old = app.win.fetch;
+    app.win.fetch = (...args) => { calls++; return old(...args); };
+  }
+  assert.equal((await app.request(bodyFor(segmentsFor([header, first, second])))).status, 200);
+  assert.equal(calls, 0);
+  assert.equal(await (await app.win.fetch('/api/chats/save', { body: '{}' })).text(), 'original');
+  assert.equal(calls, 60);
+  app.owner.cleanup();
+  assert.equal(Object.getOwnPropertyDescriptor(app.win, 'fetch').get, undefined);
+  assert.equal(await (await app.win.fetch('/')).text(), 'original');
+  assert.equal(calls, 120);
+});
+
+test('reloading five times leaves one owner and restores the latest foreign fetch delegate', async () => {
+  const app = runtimeFor();
+  let foreignCalls = 0;
+  for (let i = 0; i < 5; i++) {
+    const previous = app.win.__bbiDrawingCompanion;
+    const oldFetch = app.win.fetch;
+    const foreign = (...args) => { foreignCalls++; return oldFetch(...args); };
+    app.win.fetch = foreign;
+    vm.runInNewContext(script, { window: app.win, __BBI_COMPANION_TEST__: 'runtime', console: { info() {}, warn() {} } });
+    assert.equal(previous._test.runtime.stopped, true);
+    assert.notEqual(app.win.__bbiDrawingCompanion, previous);
+    assert.equal(await (await app.win.fetch('/')).text(), 'original');
+  }
+  assert.equal(foreignCalls, 15);
+  app.win.__bbiDrawingCompanion.cleanup();
+  assert.equal(await (await app.win.fetch('/')).text(), 'original');
+  assert.equal(foreignCalls, 20);
+});
+
+test('an existing fetch accessor guard is not replaced or removed by cleanup', async () => {
+  let get, set;
+  const app = runtimeFor(script, async () => {}, {}, win => {
+    let delegate = win.fetch;
+    get = () => delegate; set = value => { delegate = value; };
+    Object.defineProperty(win, 'fetch', { configurable: true, enumerable: true, get, set });
+  });
+  app.stage();
+  assert.equal(Object.getOwnPropertyDescriptor(app.win, 'fetch').get, get);
+  assert.equal((await app.request(bodyFor(segmentsFor([header, first, second])))).status, 200);
+  app.owner.cleanup();
+  assert.equal(Object.getOwnPropertyDescriptor(app.win, 'fetch').get, get);
+  assert.equal(Object.getOwnPropertyDescriptor(app.win, 'fetch').set, set);
+  assert.equal(await (await app.win.fetch('/')).text(), 'original');
+});
+
+test('untyped refreshes, old-floor typed events and unchanged previous messages cannot steal pending', () => {
+  const app = runtimeFor(); const old = app.stage();
+  const pending = { chatId: 'chat-a', type: 'normal', previous: old, previousText: old.mes, previousSwipe: old.swipe_id };
+  app.runtime.pending = pending;
+  app.owner._test.stageFloor(0);
+  app.owner._test.stageFloor(0, 'normal');
+  assert.equal(app.runtime.pending, pending);
+  app.context.chat.push({ mes: raw, is_user: false, swipe_id: 0, extra: {} });
+  app.owner._test.stageFloor(0, 'normal');
+  assert.equal(app.runtime.pending, pending);
+  app.owner._test.stageFloor(1, 'normal');
+  assert.equal(app.runtime.pending, null);
+  assert.equal(app.runtime.currentFloor.floor, 1);
+});
+
+test('regenerate accepts the final normal event while swipe requires its own type', () => {
+  for (const type of ['regenerate', 'swipe']) {
+    const app = runtimeFor();
+    app.context.chat.push({ mes: raw, is_user: false, swipe_id: 2, extra: {} });
+    const pending = { chatId: 'chat-a', type };
+    app.runtime.pending = pending;
+    app.owner._test.stageFloor(0, 'normal');
+    if (type === 'swipe') {
+      assert.equal(app.runtime.pending, pending);
+      app.owner._test.stageFloor(0, 'swipe');
+    }
+    assert.equal(app.runtime.pending, null);
+    assert.equal(app.runtime.currentFloor.swipe, 2);
+  }
+});
+
+test('adversarial unterminated comments and JSON strings finish without catastrophic parsing', () => {
+  const noise = '<!--' + '中'.repeat(800000);
+  const text = noise + '\n' + first + '\n' + image + '\n<bbi_changes>{"changes":[]}</bbi_changes>';
+  const start = performance.now();
+  const record = core.extract(text);
+  const plan = core.planFor(record, segmentsFor([noise, first]));
+  assert.equal(plan.images[0].position, 'P2');
+  assert.ok(performance.now() - start < 10000);
+  assert.throws(() => core.targetSegments([{ content: '"' + 'a'.repeat(800000) }]), /无法识别/);
 });
 
 test('ordinary requests are forwarded and reserved requests never reach the network', async () => {

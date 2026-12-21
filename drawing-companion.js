@@ -1,10 +1,10 @@
-/* 绘伴 2.1.8 · 作者：momo · 独立酒馆助手脚本 · 按公开接口与段落协议接入柏宝绘
+/* 绘伴 2.1.9 · 作者：momo · 独立酒馆助手脚本 · 按公开接口与段落协议接入柏宝绘
  * 不修改柏宝绘文件；本地副 API 适配器，不请求第二个文本模型。
  * 生图 API、图片数量、保存与角色库重算均由柏宝绘执行。
  */
 (() => {
   'use strict';
-  const VERSION = '2.1.8';
+  const VERSION = '2.1.9';
   const SIM = 0.8;
   const NAME = '绘伴';
   const CHANNEL_ID = 'bbi-drawing-companion-v2';
@@ -134,50 +134,90 @@
     // Offsets refer to the untrimmed cleaned source, including the original blank lines.
     return { source: clean, images, changes };
   }
+  function requestText(value, depth = 0) {
+    if (depth > 8) throw new Error('柏宝绘目标正文封装超过 8 层，未解析');
+    if (typeof value === 'string') {
+      if (value.length > 1024 * 1024) throw new Error('柏宝绘单条请求文本超过 1,048,576 个字符，未解析');
+      // Decode complete JSON only; global unescaping corrupts literal story text.
+      const trimmed = value.trim();
+      if (/^[{[\"]/.test(trimmed)) {
+        let parsed;
+        try { parsed = JSON.parse(trimmed); } catch {}
+        if (parsed !== undefined) return requestText(parsed, depth + 1);
+      }
+      return value;
+    }
+    if (Array.isArray(value)) return value.map(item => requestText(item, depth + 1)).join('\n');
+    if (obj(value)) return Object.values(value).map(item => requestText(item, depth + 1)).filter(Boolean).join('\n');
+    return '';
+  }
   function targetSegments(messages) {
     for (let index = messages.length - 1; index >= 0; index--) {
-      const text = messages[index]?.content;
-      if (typeof text !== 'string') continue;
-      const marker = /--- 目标正文｜[^\r\n]+ ---\r?\n/g;
+      const text = requestText(messages[index]?.content).replace(/\r\n|\r/g, '\n');
+      const marker = /^---[ \t]*目标正文[｜|][^\n]+?[ \t]*---[ \t]*\n/gm;
       const markers = [...text.matchAll(marker)];
-      if (!markers.length) continue;
       const start = markers.at(-1);
-      const target = text.slice(start.index + start[0].length);
-      const segments = [...target.matchAll(/^([^\r\n]+?) ⟦(P\d+)⟧[ \t]*$/gm)]
+      const target = start ? text.slice(start.index + start[0].length) : text;
+      // Tool inputs can omit the heading. Keep actual P IDs, require every row
+      // and the full P1..Pn sequence; never guess missing or duplicated IDs.
+      if (!start && !/⟦P\d+⟧/.test(target)) continue;
+      const segments = [...target.matchAll(/^([^\n]+?)[ \t]+⟦(P[1-9]\d*)⟧[ \t]*$/gm)]
         .map(match => ({ text: squash(match[1]), position: match[2] }));
-      if (segments.length && segments.every((item, index) => item.position === `P${index + 1}`)) return segments;
+      const count = target.match(/⟦P\d+⟧/g)?.length || 0;
+      if (segments.length && segments.length === count &&
+          segments.every((item, index) => item.text && item.position === `P${index + 1}`)) return segments;
       break; // A malformed latest target must not fall back to an older message.
     }
     throw new Error('无法识别柏宝绘请求中的目标正文/P 段落标记协议；未猜测插图位置');
   }
-  function mapSegments(source, segments, latest = source) {
+  function mappingText(source, stripTags = []) {
+    // Mask noise without deleting physical rows: native P IDs refer to retained
+    // text on the original rows, including rows with an inline stripped block.
+    const mask = text => text.replace(/[^\r\n]/g, ' ');
+    let text = String(source).replace(/<think(?:ing)?\b[\s\S]*?<\/think(?:ing)?>|<!--[\s\S]+?-->|<horae[\s\S]*?>[\s\S]*?<\/horae[\s\S]*?>/gi, mask);
+    const strip = (value, tag) => {
+      if (typeof tag !== 'string' || !tag) return value;
+      const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return value.replace(new RegExp(`<${escaped}(?=[\\s/>])[^>]*>[\\s\\S]*?</${escaped}>`, 'gi'), mask)
+        .replace(new RegExp(`<\\/?${escaped}(?=[\\s/>])[^>]*\\/?>`, 'gi'), mask);
+    };
+    for (const tag of [...stripTags, 'bbs_items', 'bbs_vars']) text = strip(text, tag);
+    const starts = [...text.matchAll(/<bbs_start\b/gi)], start = starts.at(-1)?.index;
+    if (start !== undefined) text = mask(text.slice(0, start)) + text.slice(start);
+    const end = text.match(/<\/bbs_end>/i);
+    if (end) { const offset = end.index + end[0].length; text = text.slice(0, offset) + mask(text.slice(offset)); }
+    for (const tag of ['bbs_start', 'bbs_end']) text = strip(text, tag);
+    return text;
+  }
+  function mapSegments(source, segments, latest = source, stripTags = []) {
     const original = source.split(/\r\n|\n|\r/)
       .map((text, line) => ({ text: squash(text), line })).filter(item => item.text);
-    const lines = withoutImages(latest).split(/\r\n|\n|\r/).map(squash).filter(Boolean);
+    const latestSource = withoutImages(latest), visible = mappingText(latestSource, stripTags).split(/\r\n|\n|\r/).map(squash);
+    const lines = latestSource.split(/\r\n|\n|\r/).map((text, line) => ({ text: squash(text), visible: visible[line] })).filter(item => item.text);
     const mapped = [];
     let cursor = 0;
     for (const segment of segments) {
       let found = -1;
       for (let index = cursor; index < lines.length; index++) {
-        const text = lines[index];
+        const text = lines[index].visible;
         // Conservative matching: never guess a position across different physical lines.
         if (text === segment.text || text.includes(segment.text)) { found = index; break; }
       }
       // Bound fuzzy work to the nearby lines; exact matches may skip long stripped blocks.
       if (found < 0) for (let index = cursor; index < Math.min(lines.length, cursor + 32); index++) {
-        if (similar(lines[index], segment.text) >= SIM) { found = index; break; }
+        if (similar(lines[index].visible, segment.text) >= SIM) { found = index; break; }
       }
       if (found < 0) return null;
       // Newly appended scenes have no saved image/appearance payload. Validate their
       // positions in the latest text, but do not assign old payloads to them.
       if (found < original.length) mapped.push({ ...segment, line: original[found].line,
-        src: original[found].text, currentSrc: lines[found] });
+        src: original[found].text, currentSrc: lines[found].text });
       cursor = found + 1;
     }
     return mapped;
   }
-  function planFor(record, segments, latest = record.source) {
-    const mapped = mapSegments(record.source, segments, latest);
+  function planFor(record, segments, latest = record.source, stripTags = []) {
+    const mapped = mapSegments(record.source, segments, latest, stripTags);
     if (!mapped?.length) throw new Error('正文经过复杂清洗后无法准确定位，未插入图片');
     const byLine = new Map(), byAfter = new Map(), checked = new Set();
     for (const segment of mapped) {
@@ -207,7 +247,15 @@
     };
     const anchor = item => {
       if (typeof item.after === 'string' && item.after.trim()) {
-        const target = byAfter.get(squash(item.after));
+        const after = squash(item.after);
+        let target = byAfter.get(after);
+        if (!target && after.length >= 12) {
+          // Models sometimes copy a unique prefix instead of the whole row.
+          // Accept an exact substring only when it selects ONE physical row;
+          // no fuzzy after matching and no choice between duplicate paragraphs.
+          const candidates = mapped.filter(segment => segment.src.includes(after) || segment.text.includes(after));
+          if (candidates.length === 1) target = candidates[0];
+        }
         if (!target) throw new Error('角色变化的 after 与正文行无法唯一对应');
         return positionFor(target);
       }
@@ -242,7 +290,7 @@
   if (globalThis.__BBI_COMPANION_TEST__ === true) {
     globalThis.BbiCompanionCore = { VERSION, CHANNEL_ID, MODEL, BASE, META, PRESET_SLOT, PRESET_META, DEFAULTS, normalize, canonical, similar,
       presetPosition, patchedPreset,
-      extract, targetSegments, mapSegments, planFor }; return;
+      extract, requestText, targetSegments, mappingText, mapSegments, planFor }; return;
   }
   const W = window, TOP = W.parent || W, DOC = TOP.document;
   // Stop the superseded version too, so upgrading cannot leave its floating button
@@ -472,12 +520,12 @@
     runtime.refreshJobs.clear();
   }
   function queueRefresh(staged, context) {
-    if (staged.rendered || runtime.stopped || staged.status !== 'saved') return;
+    if (staged.rendered || runtime.stopped || staged.status !== 'saved' || staged.generationSeq !== runtime.generationSeq) return;
     cancelRefresh(staged.floor);
     const job = { timer: TOP.setTimeout(() => {
       runtime.refreshJobs.delete(staged.floor);
       const message = context.chat[staged.floor];
-      if (staged.rendered || runtime.stopped || chatId() !== staged.chatId || message !== staged.message ||
+      if (staged.rendered || runtime.stopped || staged.generationSeq !== runtime.generationSeq || chatId() !== staged.chatId || message !== staged.message ||
           message.mes !== staged.source || (message.swipe_id ?? 0) !== staged.swipe) return;
       try { helper('refreshOneMessage')?.(staged.floor)?.catch?.(error => console.warn(`[${NAME}] 显示刷新失败`, error)); } catch {}
     }, 160) };
@@ -488,12 +536,14 @@
     const settled = [...runtime.saves].filter(item => item.status !== 'pending');
     for (const item of settled.slice(0, Math.max(0, settled.length - 16))) runtime.saves.delete(item);
   }
-  function queryGuard(signal, origin, revision) {
+  function queryGuard(signal, origin, generationSeq) {
     if (signal?.aborted) throw new TOP.DOMException('Aborted', 'AbortError');
-    if (runtime.stopped || chatId() !== origin || runtime.cacheRevision !== revision) throw new Error('聊天或楼层已变化，取消本次本地配图');
+    // Updates to pictures on OTHER floors must not cancel this generation.
+    // Target identity/swipe/receipt and anchor text are checked after saving.
+    if (runtime.stopped || chatId() !== origin || runtime.generationSeq !== generationSeq) throw new Error('聊天或生成轮次已变化，取消本次本地配图');
   }
   async function matchingCache(signal, origin) {
-    queryGuard(signal, origin, runtime.cacheRevision);
+    queryGuard(signal, origin, runtime.generationSeq);
     const chat = ctx().chat, current = runtime.currentFloor;
     // Only the current generation receipt owns this request. Never search history.
     if (!current) throw new Error('没有本轮生成的配图记录；绘伴只处理随本轮正文输出的 tag，请生成一轮新正文');
@@ -501,11 +551,11 @@
         chat[current.floor] !== current.message || (current.message.swipe_id ?? 0) !== current.swipe ||
         current.message.is_user || current.message.is_system)
       throw new Error('本轮聊天、楼层或 swipe 已变化，请生成新正文');
-    const { message, record, floor, swipe } = current;
+    const { message, record, swipe } = current;
     if (!record || record.chatId !== origin || record.swipe !== swipe || typeof record.source !== 'string' ||
         message.extra?.[META]?.swipes?.[String(swipe)] !== record)
       throw new Error('本轮没有有效配图记录，请生成一轮新正文');
-    return { message, record, floor, swipe };
+    return current;
   }
   function registerChannel() {
     const context = ctx();
@@ -552,6 +602,7 @@
     // Ignore them before touching the pending/current receipt or prompt overlay.
     if (dryRun || typeof type !== 'string' || ['quiet', 'impersonate'].includes(type)) return;
     const seq = ++runtime.generationSeq;
+    clearRefreshes();
     const originChat = chatId();
     runtime.pending = null; runtime.currentFloor = null; uninject();
     if (runtime.stopped || !enabled() || !chatId()) return;
@@ -562,15 +613,21 @@
       const content = buildPrompt(type);
       if (!ctx()?.eventTypes?.CHAT_COMPLETION_PROMPT_READY) throw new Error('酒馆缺少预设生成完成接口，请更新酒馆');
       applyPresetOverlay(content, current);
-      runtime.pending = { chatId: chatId(), type };
+      const previous = ctx().chat.at(-1);
+      runtime.pending = { chatId: chatId(), type, previous, previousText: previous?.mes, previousSwipe: previous?.swipe_id };
     } catch (error) { notify(error.message); }
   }
   function stageFloor(floor, type) {
     const pending = runtime.pending;
-    if (!pending || pending.chatId !== chatId() || (type && type !== pending.type) || !enabled()) return;
+    // Refresh/display events have no generation type. They can arrive while a
+    // new response is being generated and must never consume its receipt.
+    if (!pending || pending.chatId !== chatId() ||
+        !(type === pending.type || (pending.type === 'regenerate' && type === 'normal')) || !enabled()) return;
     floor = Number(floor);
     const context = ctx(), message = context?.chat?.[floor];
     if (!Number.isInteger(floor) || !message || message.is_user || message.is_system) return;
+    if (floor !== context.chat.length - 1 || (message === pending.previous &&
+        message.mes === pending.previousText && message.swipe_id === pending.previousSwipe)) return;
     runtime.pending = null;
     const swipe = Number.isInteger(message.swipe_id) ? message.swipe_id : 0;
     // Keep even a failed receipt so a malformed new reply cannot reuse an old plan.
@@ -622,21 +679,34 @@
         /【本次只重写第 \d+ 张的提示词】|用户在目标正文里选定了以下|"pages"\s*:\s*\[/.test(item.content)))
       throw new Error('绘伴不补发文本请求：AI 重写、选段补图及漫画请切换到普通副 API 渠道');
     const segments = targetSegments(messages);
-    const startChat = chatId(), revision = runtime.cacheRevision, generationSeq = runtime.generationSeq;
+    const startChat = chatId(), generationSeq = runtime.generationSeq;
     const target = await matchingCache(signal, startChat);
-    queryGuard(signal, startChat, revision);
+    queryGuard(signal, startChat, generationSeq);
+    const targetText = target.message.mes, targetRevision = target.revision || 0;
     const saves = [...runtime.saves].filter(item => item.message === target.message && item.swipe === target.swipe && item.chatId === startChat);
-    await Promise.all(saves.map(item => item.promise));
-    queryGuard(signal, startChat, revision);
+    const saved = Promise.all(saves.map(item => item.promise));
+    if (signal) {
+      // Cancellation must not wait for a stalled chat save. Keep observing the
+      // save for its rollback, but detach this request's abort listener promptly.
+      await new Promise((resolve, reject) => {
+        const abort = () => { signal.removeEventListener('abort', abort); reject(new TOP.DOMException('Aborted', 'AbortError')); };
+        signal.addEventListener('abort', abort, { once: true });
+        saved.then(value => { signal.removeEventListener('abort', abort); resolve(value); },
+          error => { signal.removeEventListener('abort', abort); reject(error); });
+        if (signal.aborted) abort();
+      });
+    } else await saved;
+    queryGuard(signal, startChat, generationSeq);
     if (runtime.generationSeq !== generationSeq || ctx().chat[target.floor] !== target.message ||
+        target.message.mes !== targetText || (target.revision || 0) !== targetRevision ||
         (target.message.swipe_id ?? 0) !== target.swipe || target.message.extra?.[META]?.swipes?.[String(target.swipe)] !== target.record ||
         saves.some(item => item.status === 'failed')) throw new Error('聊天、正文或保存状态已变化，取消本次本地配图');
-    return JSON.stringify(planFor(target.record, segments, target.message.mes));
+    return JSON.stringify(planFor(target.record, segments, target.message.mes, settings()?.excludes?.customStripTags || []));
   }
   function installFetch() {
     const original = TOP.fetch;
     if (typeof original !== 'function') throw new Error('缺少本地渠道接入接口');
-    const wrapper = async function (input, init) {
+    const makeWrapper = original => async function (input, init) {
       const url = typeof input === 'string' || input instanceof TOP.URL ? String(input) : input?.url || '';
       const reservedHost = url.includes('bbi-drawing-companion.invalid');
       const generationEndpoint = /\/api\/backends\/chat-completions\/generate(?:\?|$)/.test(url);
@@ -669,7 +739,25 @@
           { status: 422, headers: { 'Content-Type': 'application/json' } });
       }
     };
-    TOP.fetch = wrapper; runtime.originalFetch = original; runtime.fetchWrapper = wrapper;
+    runtime.originalFetch = original;
+    runtime.fetchWrapper = makeWrapper(original);
+    const descriptor = Object.getOwnPropertyDescriptor(TOP, 'fetch');
+    // Keep the virtual route outside later fetch wrappers (e.g. translation/tool
+    // transport). Each assignment gets a fresh wrapper closing over that exact
+    // delegate, so foreign wrappers can call their old fetch without recursion.
+    // Real requests retain their wrapper chain; never replace an existing guard.
+    if (!descriptor || (descriptor.configurable && 'value' in descriptor && descriptor.writable)) {
+      runtime.fetchDescriptor = descriptor;
+      runtime.fetchDelegate = original;
+      runtime.fetchGet = () => runtime.fetchWrapper;
+      runtime.fetchSet = next => {
+        if (typeof next !== 'function' || next === runtime.fetchWrapper) return;
+        runtime.fetchDelegate = next;
+        runtime.fetchWrapper = makeWrapper(next);
+      };
+      Object.defineProperty(TOP, 'fetch', { configurable: true, enumerable: descriptor?.enumerable ?? true,
+        get: runtime.fetchGet, set: runtime.fetchSet });
+    } else TOP.fetch = runtime.fetchWrapper;
   }
   function closePanel() {
     flushConfigSave(); runtime.panelCleanup?.(); runtime.panelCleanup = null;
@@ -839,7 +927,10 @@
     for (const dispose of runtime.disposers) { try { dispose(); } catch {} }
     // Do not break wrappers installed later by another extension. Our stopped wrapper remains
     // a local fail-closed adapter if it is still inside somebody else's wrapper chain.
-    if (TOP.fetch === runtime.fetchWrapper) TOP.fetch = runtime.originalFetch;
+    if (runtime.fetchGet && Object.getOwnPropertyDescriptor(TOP, 'fetch')?.get === runtime.fetchGet) {
+      Object.defineProperty(TOP, 'fetch', { configurable: true, enumerable: true, writable: true,
+        ...runtime.fetchDescriptor, value: runtime.fetchDelegate });
+    } else if (TOP.fetch === runtime.fetchWrapper) TOP.fetch = runtime.originalFetch;
     if (TOP[OWNER] === owner) delete TOP[OWNER];
   }
   function init() {
@@ -868,7 +959,11 @@
       // Native insertion updates the revision and cancels our fallback refresh.
       // No history scan or rerender is performed in these event callbacks.
       for (const event of [events.MESSAGE_EDITED, events.MESSAGE_UPDATED, events.MESSAGE_SWIPED])
-        bind(event, floor => { renderedFloor(floor); invalidateCache(); });
+        bind(event, floor => {
+          const current = runtime.currentFloor;
+          if (current && Number(floor) === current.floor) current.revision = (current.revision || 0) + 1;
+          renderedFloor(floor); invalidateCache();
+        });
       // Keep pending until the final character render; ST can emit GENERATION_ENDED first.
       try { readPresetPosition(); } catch {}
       console.info(`[${NAME}] 已注册本地渠道；在柏宝绘「生成 tag 使用」选择「${NAME}」后接入`);

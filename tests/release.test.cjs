@@ -24,19 +24,19 @@ test('push change detection keeps runtime scripts and excludes test fixtures', a
   assert.deepEqual(changedScripts({ before: 'a'.repeat(40) }, 'push', run), ['drawing-companion.js']);
 });
 
-test('the drawing download manifest hashes the exact bytes and records version 2.1.8', async () => {
+test('the drawing download manifest hashes the exact bytes and records version 2.1.9', async () => {
   const { makeManifest } = await publisher;
   const bytes = fs.readFileSync(path.join(root, 'drawing-companion.js'));
   const revision = 'a'.repeat(40);
   const manifest = makeManifest(['drawing-companion.js'], revision, 1, 123, () => bytes);
   assert.deepEqual(manifest.scripts['drawing-companion.js'], {
-    ref: revision, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length, version: '2.1.8',
+    ref: revision, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length, version: '2.1.9',
   });
 });
 
 test('publication runs regression tests before generating the download manifest', () => {
   const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'refresh-jsdelivr.yml'), 'utf8');
-  assert.ok(workflow.indexOf('node --test tests/drawing-companion.test.cjs tests/release.test.cjs') >= 0);
+  assert.ok(workflow.includes('node --test tests/*.cjs tests/*.mjs'));
   assert.ok(workflow.indexOf('Validate scripts before publication') < workflow.indexOf('Publish update manifest'));
 });
 
@@ -52,6 +52,6 @@ test('the import file pins the verified 2.1.8 fallback to exact committed bytes'
   const bytes = execFileSync('git', ['show', `${config.baseline.ref}:drawing-companion.js`], { cwd: root });
   assert.equal(config.baseline.bytes, bytes.length);
   assert.equal(config.baseline.sha256, createHash('sha256').update(bytes).digest('hex'));
-  assert.ok(bytes.equals(fs.readFileSync(path.join(root, 'drawing-companion.js'))));
+  assert.match(bytes.toString('utf8'), /const VERSION = '2\.1\.8'/);
   assert.ok(script.content.includes(`@${config.baseline.ref}/script-updater.js`));
 });

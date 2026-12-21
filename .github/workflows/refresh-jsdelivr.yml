@@ -32,7 +32,7 @@ jobs:
       - name: Validate scripts before publication
         run: |
           node --check drawing-companion.js
-          node --test tests/drawing-companion.test.cjs tests/release.test.cjs
+          node --test tests/*.cjs tests/*.mjs
       - name: Publish update manifest
         run: |
           node .github/scripts/refresh-scripts.mjs publish
