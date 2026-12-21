@@ -40,18 +40,18 @@ test('publication runs regression tests before generating the download manifest'
   assert.ok(workflow.indexOf('Validate scripts before publication') < workflow.indexOf('Publish update manifest'));
 });
 
-test('the import file pins the verified 2.1.8 fallback to exact committed bytes', () => {
+test('the import file pins the verified 2.1.9 fallback to exact committed bytes', () => {
   const script = JSON.parse(fs.readFileSync(path.join(root, '酒馆助手脚本-绘伴-自动更新.json'), 'utf8'));
   const match = script.content.match(/updater\.start\((\{.*\})\)/);
   assert.ok(match);
   const config = JSON.parse(match[1]);
   assert.equal(config.file, 'drawing-companion.js');
   assert.equal(config.ownerKey, '__bbiDrawingCompanion');
-  assert.equal(config.baseline.version, '2.1.8');
+  assert.equal(config.baseline.version, '2.1.9');
   assert.match(config.baseline.ref, /^[a-f\d]{40}$/);
   const bytes = execFileSync('git', ['show', `${config.baseline.ref}:drawing-companion.js`], { cwd: root });
   assert.equal(config.baseline.bytes, bytes.length);
   assert.equal(config.baseline.sha256, createHash('sha256').update(bytes).digest('hex'));
-  assert.match(bytes.toString('utf8'), /const VERSION = '2\.1\.8'/);
+  assert.ok(bytes.equals(fs.readFileSync(path.join(root, 'drawing-companion.js'))));
   assert.ok(script.content.includes(`@${config.baseline.ref}/script-updater.js`));
 });
