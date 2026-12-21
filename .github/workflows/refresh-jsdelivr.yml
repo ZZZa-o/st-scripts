@@ -29,6 +29,10 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+      - name: Validate scripts before publication
+        run: |
+          node --check drawing-companion.js
+          node --test tests/drawing-companion.test.cjs tests/release.test.cjs
       - name: Publish update manifest
         run: |
           node .github/scripts/refresh-scripts.mjs publish

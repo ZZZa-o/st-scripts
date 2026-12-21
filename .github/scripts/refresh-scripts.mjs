@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 const git = args => execFileSync('git', args, { encoding: 'utf8' });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const isScript = file => typeof file === 'string' && /\.(?:[cm]?js|ts|json)$/i.test(file) &&
-  !/^(?:\.github|node_modules|\/)\//.test(file) && !file.startsWith('/') && !file.split('/').includes('..') && file !== 'scripts-update.json';
+  !/^(?:\.github|node_modules|tests|\/)\//.test(file) && !file.startsWith('/') && !file.split('/').includes('..') && file !== 'scripts-update.json';
 export function changedScripts(event, eventName, run = git) {
   const all = () => run(['ls-files', '-z']).split('\0').filter(isScript);
   if (eventName !== 'push' || !/^[a-f\d]{40}$/i.test(event.before || '') || /^0+$/.test(event.before)) return all();
