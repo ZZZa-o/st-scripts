@@ -1,10 +1,10 @@
-/* 绘伴 2.1.9 · 作者：momo · 独立酒馆助手脚本 · 按公开接口与段落协议接入柏宝绘
+/* 绘伴 2.1.10 · 作者：momo · 独立酒馆助手脚本 · 按公开接口与段落协议接入柏宝绘
  * 不修改柏宝绘文件；本地副 API 适配器，不请求第二个文本模型。
  * 生图 API、图片数量、保存与角色库重算均由柏宝绘执行。
  */
 (() => {
   'use strict';
-  const VERSION = '2.1.9';
+  const VERSION = '2.1.10';
   const SIM = 0.8;
   const NAME = '绘伴';
   const CHANNEL_ID = 'bbi-drawing-companion-v2';
@@ -216,6 +216,10 @@
     }
     return mapped;
   }
+  function sourceSegments(source, stripTags = []) {
+    return mappingText(withoutImages(source), stripTags).split(/\r\n|\n|\r/).map(squash)
+      .filter(Boolean).map((text, index) => ({ text, position: `P${index + 1}` }));
+  }
   function planFor(record, segments, latest = record.source, stripTags = []) {
     const mapped = mapSegments(record.source, segments, latest, stripTags);
     if (!mapped?.length) throw new Error('正文经过复杂清洗后无法准确定位，未插入图片');
@@ -290,7 +294,7 @@
   if (globalThis.__BBI_COMPANION_TEST__ === true) {
     globalThis.BbiCompanionCore = { VERSION, CHANNEL_ID, MODEL, BASE, META, PRESET_SLOT, PRESET_META, DEFAULTS, normalize, canonical, similar,
       presetPosition, patchedPreset,
-      extract, requestText, targetSegments, mappingText, mapSegments, planFor }; return;
+      extract, requestText, targetSegments, mappingText, sourceSegments, mapSegments, planFor }; return;
   }
   const W = window, TOP = W.parent || W, DOC = TOP.document;
   // Stop the superseded version too, so upgrading cannot leave its floating button
@@ -303,8 +307,11 @@
     generationSeq: 0, originalFetch: null, fetchWrapper: null, positionJobs: new Map(),
     configTimer: null, configDirty: false, configStarted: 0, configNext: null, configWriting: false,
     configFingerprint: '', refreshJobs: new Map(), currentFloor: null, cacheRevision: 0,
-    menu: null, menuObserver: null, panelCleanup: null };
+    menu: null, menuObserver: null, panelCleanup: null, route: null };
   const owner = { version: VERSION, open: () => openPanel(), cleanup: () => cleanup(),
+    getDiagnostics: () => {
+      try { return JSON.parse(TOP.localStorage.getItem(`${META}Diagnostics`) || '[]'); } catch { return []; }
+    },
     canUpdate: () => !runtime.stopped && !runtime.pending && !runtime.panel && !runtime.configDirty &&
       !runtime.configNext && !runtime.configWriting && !runtime.positionJobs.size &&
       ![...runtime.saves].some(item => item.status === 'pending') && !TOP.__stScriptsUpdateGate?.busy(),
@@ -334,6 +341,12 @@
   function notify(message) {
     console.warn(`[${NAME}] ${message}`);
     TOP.toastr?.warning?.(message, NAME);
+  }
+  function diagnostic(status, mode, error) {
+    const current = runtime.currentFloor;
+    const entry = { time: new Date().toISOString(), version: VERSION, status, mode,
+      floor: current?.floor ?? null, swipe: current?.swipe ?? null, error: error || '' };
+    try { TOP.localStorage.setItem(`${META}Diagnostics`, JSON.stringify([...owner.getDiagnostics(), entry].slice(-12))); } catch {}
   }
   function loadConfig() {
     let variables;
@@ -562,7 +575,7 @@
     if (!compatible() || !context?.extensionSettings) return false;
     const shared = context.extensionSettings.baibai_api_channels;
     const old = Array.isArray(shared?.channels) ? shared.channels : settings()?.channels || [];
-    const channel = { id: CHANNEL_ID, name: NAME, url: BASE, key: '', model: MODEL,
+    const channel = { id: CHANNEL_ID, name: NAME, url: runtime.route?.url || BASE, key: '', model: MODEL,
       temperature: 1, maxTokens: 65535, timeoutSec: 120, stream: false, excludeParams: [], reasoningEffort: '' };
     const existing = old.find(item => item.id === CHANNEL_ID);
     if (existing && JSON.stringify(existing) === JSON.stringify(channel)) return true;
@@ -604,7 +617,7 @@
     const seq = ++runtime.generationSeq;
     clearRefreshes();
     const originChat = chatId();
-    runtime.pending = null; runtime.currentFloor = null; uninject();
+    runtime.pending = null; runtime.currentFloor = null; runtime.route = null; uninject();
     if (runtime.stopped || !enabled() || !chatId()) return;
     try {
       ensureIndependent();
@@ -613,6 +626,11 @@
       const content = buildPrompt(type);
       if (!ctx()?.eventTypes?.CHAT_COMPLETION_PROMPT_READY) throw new Error('酒馆缺少预设生成完成接口，请更新酒馆');
       applyPresetOverlay(content, current);
+      // The private receipt URL identifies this generation before any plugin rewrites
+      // its messages. It is intercepted locally and never sent to a text backend.
+      runtime.route = { url: `${BASE}/receipt/${seq}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+        chatId: originChat, generationSeq: seq, delivered: false };
+      registerChannel();
       const previous = ctx().chat.at(-1);
       runtime.pending = { chatId: chatId(), type, previous, previousText: previous?.mes, previousSwipe: previous?.swipe_id };
     } catch (error) { notify(error.message); }
@@ -674,15 +692,22 @@
     if (!compatible()) throw new Error('柏宝绘未提供 getCharacters 接口，无法读取角色档案');
     if (!selected() || runtime.stopped) throw new Error('绘伴未启用或未选为生成 tag 的渠道');
     if (runtime.pending) throw new Error('本轮正文尚未生成完成，未读取旧配图记录');
+    const requestUrl = String(body.reverse_proxy || body.custom_url || '').replace(/\/$/, '');
+    const isolated = requestUrl.startsWith(`${BASE}/receipt/`);
+    const route = runtime.route;
+    if (isolated && (!route || requestUrl !== route.url || route.chatId !== chatId() ||
+        route.generationSeq !== runtime.generationSeq)) throw new Error('本轮专属通道已过期，未读取其他楼的配图记录');
     const messages = Array.isArray(body.messages) ? body.messages : [];
     if (messages.some(item => typeof item.content === 'string' &&
         /【本次只重写第 \d+ 张的提示词】|用户在目标正文里选定了以下|"pages"\s*:\s*\[/.test(item.content)))
       throw new Error('绘伴不补发文本请求：AI 重写、选段补图及漫画请切换到普通副 API 渠道');
-    const segments = targetSegments(messages);
+    const requestedSegments = isolated ? null : targetSegments(messages);
     const startChat = chatId(), generationSeq = runtime.generationSeq;
     const target = await matchingCache(signal, startChat);
     queryGuard(signal, startChat, generationSeq);
     const targetText = target.message.mes, targetRevision = target.revision || 0;
+    const stripTags = settings()?.excludes?.customStripTags || [];
+    const segments = isolated ? sourceSegments(targetText, stripTags) : requestedSegments;
     const saves = [...runtime.saves].filter(item => item.message === target.message && item.swipe === target.swipe && item.chatId === startChat);
     const saved = Promise.all(saves.map(item => item.promise));
     if (signal) {
@@ -697,11 +722,13 @@
       });
     } else await saved;
     queryGuard(signal, startChat, generationSeq);
-    if (runtime.generationSeq !== generationSeq || ctx().chat[target.floor] !== target.message ||
+    if ((isolated && runtime.route !== route) || runtime.generationSeq !== generationSeq || ctx().chat[target.floor] !== target.message ||
         target.message.mes !== targetText || (target.revision || 0) !== targetRevision ||
         (target.message.swipe_id ?? 0) !== target.swipe || target.message.extra?.[META]?.swipes?.[String(target.swipe)] !== target.record ||
         saves.some(item => item.status === 'failed')) throw new Error('聊天、正文或保存状态已变化，取消本次本地配图');
-    return JSON.stringify(planFor(target.record, segments, target.message.mes, settings()?.excludes?.customStripTags || []));
+    const content = JSON.stringify(planFor(target.record, segments, target.message.mes, stripTags));
+    if (isolated) route.delivered = true;
+    return content;
   }
   function installFetch() {
     const original = TOP.fetch;
@@ -726,6 +753,7 @@
       try {
         if (!generationEndpoint || !local) throw new Error('绘伴只接收柏宝绘生成 tag 请求');
         const content = await localContent(body, signal);
+        diagnostic(200, runtime.route?.delivered ? 'receipt' : 'protocol');
         if (body.stream) {
           const chunk = { choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] };
           return new TOP.Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
@@ -735,6 +763,7 @@
           usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } }), { headers: { 'Content-Type': 'application/json' } });
       } catch (error) {
         if (signal?.aborted || error.name === 'AbortError') throw error;
+        diagnostic(422, String(body?.reverse_proxy || body?.custom_url || '').includes('/receipt/') ? 'receipt' : 'protocol', error.message);
         return new TOP.Response(JSON.stringify({ error: { message: `[${NAME}] ${error.message}` } }),
           { status: 422, headers: { 'Content-Type': 'application/json' } });
       }
@@ -851,8 +880,11 @@
       <label for="picture">配图提示词</label><textarea id="picture" spellcheck="false"></textarea>
       <label for="changes">角色外貌记录提示词</label><textarea id="changes" spellcheck="false"></textarea>
       <footer><button type="button" data-restore>恢复内置提示词</button></footer>
+      <details><summary>最近通道诊断（刷新后保留）</summary><pre id="diagnostics" style="white-space:pre-wrap;max-height:160px;overflow:auto"></pre></details>
     </dialog>`;
     const picture = root.querySelector('#picture'), changes = root.querySelector('#changes');
+    root.querySelector('#diagnostics').textContent = owner.getDiagnostics().map(item =>
+      `${item.time} · ${item.status} · ${item.mode === 'receipt' ? '本轮专属通道' : '原段落协议'} · 楼层 ${item.floor ?? '—'}${item.error ? `\n${item.error}` : ''}`).join('\n\n') || '暂无通道记录';
     const position = root.querySelector('#position');
     const savePosition = () => {
       const expected = root.querySelector('#preset-name').dataset.name;
@@ -962,6 +994,7 @@
         bind(event, floor => {
           const current = runtime.currentFloor;
           if (current && Number(floor) === current.floor) current.revision = (current.revision || 0) + 1;
+          if (current && Number(floor) === current.floor && runtime.route?.delivered) runtime.route = null;
           renderedFloor(floor); invalidateCache();
         });
       // Keep pending until the final character render; ST can emit GENERATION_ENDED first.

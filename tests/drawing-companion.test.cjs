@@ -79,8 +79,8 @@ function runtimeFor(source = script, saveChat = async () => {}, nativeApi = {}, 
 }
 
 test('version is consistent in header, runtime and panel title', () => {
-  assert.equal(core.VERSION, '2.1.9');
-  assert.match(script, /^\/\* 绘伴 2\.1\.9/);
+  assert.equal(core.VERSION, '2.1.10');
+  assert.match(script, /^\/\* 绘伴 2\.1\.10/);
   assert.ok(script.includes('id="companion-title">绘伴 ${VERSION} · 提示词'));
   assert.doesNotMatch(script, /RECENT_FLOORS|最近 16 楼|function sameFloor/);
 });
@@ -225,7 +225,7 @@ test('compatible capabilities work independently of release and API version numb
     { pluginVersion: 'community-fork', apiVersion: 99 }, { pluginVersion: undefined, apiVersion: undefined },
   ]) {
     const app = runtimeFor(script, async () => {}, nativeApi);
-    assert.equal(app.win.__bbiDrawingCompanion.version, '2.1.9');
+    assert.equal(app.win.__bbiDrawingCompanion.version, '2.1.10');
     const message = app.stage(); message.mes = latest;
     const response = await app.request(bodyFor(currentSegments));
     assert.equal(response.status, 200, JSON.stringify(nativeApi));
@@ -263,6 +263,56 @@ test('unrecognized target protocol remains a local error even with a newer relea
   assert.equal(response.status, 422);
   assert.match((await response.json()).error.message, /目标正文\/P 段落标记协议/);
   assert.equal(app.forwarded.length, 0);
+});
+
+test('receipt channel reads current source even when request messages are replaced', async () => {
+  const app = runtimeFor();
+  app.stage();
+  const route = { url: `${core.BASE}/receipt/current`, chatId: 'chat-a', generationSeq: app.runtime.generationSeq };
+  app.runtime.route = route;
+  const response = await app.request({ model: core.MODEL, reverse_proxy: route.url,
+    messages: [{ role: 'tool', content: '完全重写的工具正文：无 P 编号，无法还原原文' }] });
+  assert.equal(response.status, 200);
+  const plan = JSON.parse((await response.json()).choices[0].message.content);
+  assert.deepEqual(plan.images.map(i => i.position), ['P2', 'P3']);
+  assert.equal(route.delivered, true);
+  assert.equal(app.forwarded.length, 0);
+});
+
+test('receipt channel rejects expired tickets and expires after native target updates', async () => {
+  const app = runtimeFor();
+  app.stage();
+  const route = { url: `${core.BASE}/receipt/current`, chatId: 'chat-a', generationSeq: app.runtime.generationSeq };
+  app.runtime.route = route;
+  const body = { model: core.MODEL, reverse_proxy: `${core.BASE}/receipt/old`, messages: [] };
+  let response = await app.request(body);
+  assert.equal(response.status, 422);
+  assert.match((await response.json()).error.message, /专属通道已过期/);
+  body.reverse_proxy = route.url;
+  response = await app.request(body);
+  assert.equal(response.status, 200);
+  app.emit('MESSAGE_UPDATED', 0);
+  response = await app.request(body);
+  assert.equal(response.status, 422);
+  assert.equal(app.forwarded.length, 0);
+});
+
+test('receipt channel preserves save and anchor guards', async () => {
+  const app = runtimeFor(script, async () => { throw new Error('save failure'); });
+  app.stage();
+  const route = { url: `${core.BASE}/receipt/current`, chatId: 'chat-a', generationSeq: app.runtime.generationSeq };
+  app.runtime.route = route;
+  const response = await app.request({ model: core.MODEL, reverse_proxy: route.url, messages: [] });
+  assert.equal(response.status, 422);
+  assert.equal(app.forwarded.length, 0);
+  const changed = runtimeFor();
+  const message = changed.stage();
+  await changed.runtime.currentFloor.promise;
+  message.mes = '完全无关的新段落。';
+  changed.runtime.route = { ...route, generationSeq: changed.runtime.generationSeq };
+  const mismatch = await changed.request({ model: core.MODEL, reverse_proxy: route.url, messages: [] });
+  assert.equal(mismatch.status, 422);
+  assert.match((await mismatch.json()).error.message, /锚点/);
 });
 
 test('identical historical floors do not participate in the current request', async () => {
