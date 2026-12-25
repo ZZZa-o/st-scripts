@@ -24,13 +24,13 @@ test('push change detection keeps runtime scripts and excludes test fixtures', a
   assert.deepEqual(changedScripts({ before: 'a'.repeat(40) }, 'push', run), ['drawing-companion.js']);
 });
 
-test('the drawing download manifest hashes the exact bytes and records version 2.1.9', async () => {
+test('the drawing download manifest hashes the exact bytes and records version 2.1.10', async () => {
   const { makeManifest } = await publisher;
   const bytes = fs.readFileSync(path.join(root, 'drawing-companion.js'));
   const revision = 'a'.repeat(40);
   const manifest = makeManifest(['drawing-companion.js'], revision, 1, 123, () => bytes);
   assert.deepEqual(manifest.scripts['drawing-companion.js'], {
-    ref: revision, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length, version: '2.1.9',
+    ref: revision, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length, version: '2.1.10',
   });
 });
 
@@ -40,14 +40,14 @@ test('publication runs regression tests before generating the download manifest'
   assert.ok(workflow.indexOf('Validate scripts before publication') < workflow.indexOf('Publish update manifest'));
 });
 
-test('the import file pins the verified 2.1.9 fallback to exact committed bytes', () => {
+test('the import file pins the verified 2.1.10 fallback to exact committed bytes', () => {
   const script = JSON.parse(fs.readFileSync(path.join(root, '酒馆助手脚本-绘伴-自动更新.json'), 'utf8'));
   const match = script.content.match(/updater\.start\((\{.*\})\)/);
   assert.ok(match);
   const config = JSON.parse(match[1]);
   assert.equal(config.file, 'drawing-companion.js');
   assert.equal(config.ownerKey, '__bbiDrawingCompanion');
-  assert.equal(config.baseline.version, '2.1.9');
+  assert.equal(config.baseline.version, '2.1.10');
   assert.match(config.baseline.ref, /^[a-f\d]{40}$/);
   const bytes = execFileSync('git', ['show', `${config.baseline.ref}:drawing-companion.js`], { cwd: root });
   assert.equal(config.baseline.bytes, bytes.length);
